@@ -171,6 +171,8 @@
                 <!-- Netto (live berechnet) -->
                 <td class="ze-net-cell hrk-num" :class="netClass(day)">
                   <span class="ze-net-value">{{ formatNet(day) }}</span>
+                  <!-- N-1209-04: weitere Zeilen am selben Tag (nur Anzeige) -->
+                  <span v-if="weitereHinweis(day)" class="ze-weitere">{{ weitereHinweis(day) }}</span>
                 </td>
 
                 <!-- Notiz -->
@@ -216,6 +218,11 @@
               </tr>
             </tfoot>
           </table>
+        </div>
+
+        <!-- N-1209-04: Tage mit mehr als einer Zeile -->
+        <div v-if="!loading && selectedEmployee && weitereWochenHinweis" class="hrk-note hrk-note--warn" style="margin-top: var(--hrk-space-4)" role="status">
+          {{ weitereWochenHinweis }}
         </div>
 
         <!-- Globaler Fehler -->
@@ -346,8 +353,16 @@ export default {
       this.weekDays.forEach(d => {
         const min = this.calcNetMin(d);
         if (min !== null && min > 0) total += min;
+        total += this.weitereMin(d); // N-1209-04: weitere Zeilen am selben Tag zählen mit
       });
       return this.fmtMin(total) || '0 Std.';
+    },
+    // N-1209-04: Hinweis unter der Tabelle, wenn ein Tag mehr als eine Zeile hat.
+    weitereWochenHinweis() {
+      const n = this.weekDays.filter(d => (d.weitere || []).length > 0).length;
+      if (!n) return '';
+      const wo = n === 1 ? 'An einem Tag dieser Woche' : `An ${n} Tagen dieser Woche`;
+      return `${wo} gibt es mehr als einen Eintrag. Bearbeiten kannst du hier nur den ersten. Das Wochentotal zählt alle Einträge mit.`;
     },
   },
 
@@ -695,6 +710,8 @@ export default {
           saved:   false,
           error:   '',
           hinweis: '',   // W26: Hinweis, wenn der Tag vor dem Eintritt liegt
+          neueId:  null, // N-1209-03: vorgemerkte id der neuen Zeile, bis das Speichern geklappt hat
+          weitere: [],   // N-1209-04: weitere Zeilen am selben Tag (nur Anzeige, nie bearbeitet)
         });
       }
       return days;
@@ -738,11 +755,17 @@ export default {
         const entries = await res.json().catch(() => []);
         if (seq !== this._weekSeq) return;
 
-        // Pro Datum: ersten Eintrag nehmen (falls mehrere existieren / Splitschicht)
+        // Pro Datum: der erste Eintrag ist die bearbeitbare Zeile (wie bisher).
+        // N-1209-04: Weitere Zeilen am selben Tag (Handeintrag plus Stempel, genehmigter Zeitantrag,
+        // doppeltes Speichern) wurden bisher still weggelassen, Saldo und Ferienlohn zählen sie aber.
+        // Jetzt: als day.weitere merken, im Wochentotal mitzählen und in der Zeile anzeigen.
+        // Nie in Start/Ende/Pause der ersten Zeile schreiben, sonst würde «Speichern» die Summe per PATCH ablegen.
         const byDate = {};
+        const weitereByDate = {};
         (Array.isArray(entries) ? entries : []).forEach(e => {
           const d = String(e.work_date || '').slice(0, 10);
           if (!byDate[d]) byDate[d] = e;
+          else (weitereByDate[d] = weitereByDate[d] || []).push(e);
         });
 
         days.forEach(day => {
@@ -760,6 +783,9 @@ export default {
             // S5-B11 (Vollaudit 23.09.2026): was schon in der Datenbank steht, zeigt das Haekchen.
             day.saved          = true;
             this.markiereGeladen(day);
+            day.weitere = (weitereByDate[day.date] || []).map(w => ({
+              id: w.id, source: w.source || '', minuten: this.zeileMin(w),
+            }));
           }
         });
 
@@ -825,15 +851,8 @@ export default {
             }
           );
         } else {
-          // Neuen Eintrag anlegen (POST)
-          res = await this.authedFetch(
-            `${this.baseUrl}/rest/v1/time_entries`,
-            {
-              method:  'POST',
-              headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
-              body:    JSON.stringify(payload),
-            }
-          );
+          // Neuen Eintrag anlegen (POST, mit eigener id: N-1209-03)
+          res = await this.postNeuerEintrag(day, payload);
         }
 
         if (res.status === 401) { this.authError = true; return; }
@@ -864,6 +883,7 @@ export default {
         if (row) {
           day.entryId       = row.id || day.entryId;
           day.workedMinutes = row.worked_minutes || null;
+          if (day.entryId) day.neueId = null; // N-1209-03: Zeile steht, die vorgemerkte id ist verbraucht
         }
         // S5-B11: das Haekchen bleibt bis zur naechsten Aenderung (@input/@change setzen saved=false).
         // Frueher verschwand es nach 3 s, und man sah nicht mehr, welche Zeile gespeichert ist.
@@ -882,6 +902,73 @@ export default {
       } finally {
         day.saving = false;
       }
+    },
+
+    // N-1209-03 (Aufbaulauf 09.12.2026): Geht die Antwort auf das Anlegen verloren (10 s Zeitlimit,
+    // Netz bricht nach dem Senden ab), hat die Datenbank die Zeile oft schon geschrieben. Ein zweites
+    // «Speichern» legte dann eine zweite Zeile an (doppelte Stunden in Saldo und Ferienlohn).
+    // Darum bekommt jede neue Zeile eine eigene id, die am Tag bleibt, bis das Speichern geklappt hat.
+    // Die Wiederholung schickt dieselbe id; steht die Zeile schon, antwortet PostgREST mit 409 und Code 23505.
+    // Nur dieser Code heisst «schon gespeichert» (409 kommt auch bei Fremdschlüssel-Fehlern, Code 23503).
+    neueUuid() {
+      const c = (typeof crypto !== 'undefined' && crypto) ? crypto : null;
+      if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+      // Rückfall für ältere Browser: UUID Version 4 aus Zufallsbytes.
+      const b = new Uint8Array(16);
+      if (c && typeof c.getRandomValues === 'function') c.getRandomValues(b);
+      else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+      return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+    },
+    async postNeuerEintrag(day, payload) {
+      if (!day.neueId) day.neueId = this.neueUuid();
+      const id = day.neueId;
+      const res = await this.authedFetch(`${this.baseUrl}/rest/v1/time_entries`, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body:    JSON.stringify(Object.assign({}, payload, { id })),
+      });
+      if (!res || res.status !== 409) return res;
+      const fehler = await res.json().catch(() => null);
+      if (!fehler || String(fehler.code) !== '23505') return res;
+
+      // Schon gespeichert: die Zeile holen und prüfen, dass sie zu diesem Tag gehört.
+      const misslungen = { status: 500, ok: false, json: async () => null };
+      const get = await this.authedFetch(
+        `${this.baseUrl}/rest/v1/time_entries?id=eq.${encodeURIComponent(id)}`
+          + '&select=id,employee_id,work_date,start_time,end_time,break_minutes,worked_minutes,note,source',
+        { headers: { Accept: 'application/json' } }
+      );
+      if (!get || !get.ok) return misslungen;
+      const gefunden = await get.json().catch(() => []);
+      const row = Array.isArray(gefunden) ? gefunden[0] : null;
+      if (!row
+        || String(row.employee_id) !== String(payload.employee_id)
+        || String(row.work_date || '').slice(0, 10) !== String(payload.work_date)) return misslungen;
+      // Ab hier ist es eine bestehende Zeile: schlägt der Rest fehl, wird beim nächsten Mal per PATCH gespeichert.
+      day.entryId = row.id;
+      day.neueId = null;
+
+      // Hat der Chef zwischen den beiden Versuchen etwas geändert, die Änderung nachschieben.
+      const hhmm = (t) => String(t || '').slice(0, 5);
+      const zeitAnders = hhmm(row.start_time) !== hhmm(payload.start_time)
+        || hhmm(row.end_time) !== hhmm(payload.end_time)
+        || (Number(row.break_minutes) || 0) !== (Number(payload.break_minutes) || 0);
+      const notizAnders = String(row.note || '') !== String(payload.note || '');
+      if (!zeitAnders && !notizAnders) return { status: 200, ok: true, json: async () => [row] };
+
+      const patch = Object.assign({}, payload);
+      delete patch.id;
+      delete patch.source;
+      // Wie beim normalen Ändern (A-213 F1): neue Zeiten -> Minuten vom Trigger neu rechnen lassen.
+      if (zeitAnders && patch.start_time && patch.end_time) patch.worked_minutes = null;
+      return this.authedFetch(`${this.baseUrl}/rest/v1/time_entries?id=eq.${encodeURIComponent(row.id)}`, {
+        method:  'PATCH',
+        headers: { 'Content-Type': 'application/json', Prefer: 'return=representation' },
+        body:    JSON.stringify(patch),
+      });
     },
 
     // ── Berechnung & Formatierung ────────────────────────────────
@@ -914,6 +1001,30 @@ export default {
       const min = this.calcNetMin(day);
       if (min === null) return '—';
       return this.fmtMin(min) || '0 Std.';
+    },
+    // N-1209-04: Minuten einer weiteren Zeile. Massgebend ist der Serverwert worked_minutes
+    // (den zählen Saldo und Ferienlohn); fehlt er, aus Start, Ende und Pause gerechnet.
+    zeileMin(e) {
+      if (e && typeof e.worked_minutes === 'number') return Math.max(0, e.worked_minutes);
+      const min = this.calcNetMin({
+        start: e && e.start_time ? String(e.start_time).slice(0, 5) : '',
+        end:   e && e.end_time   ? String(e.end_time).slice(0, 5)   : '',
+        pause: (e && e.break_minutes) || 0,
+        workedMinutes: null,
+      });
+      return min && min > 0 ? min : 0;
+    },
+    weitereMin(day) {
+      return ((day && day.weitere) || []).reduce((s, w) => s + (Number(w.minuten) || 0), 0);
+    },
+    // Text in der Netto-Zelle, z.B. «+ 7 Std. 30 Min. aus einem weiteren Eintrag».
+    weitereHinweis(day) {
+      const n = ((day && day.weitere) || []).length;
+      if (!n) return '';
+      const zeit = this.fmtMin(this.weitereMin(day)) || '0 Std.';
+      return n === 1
+        ? `+ ${zeit} aus einem weiteren Eintrag`
+        : `+ ${zeit} aus ${n} weiteren Einträgen`;
     },
     netClass(day) {
       const min = this.calcNetMin(day);
@@ -1125,6 +1236,8 @@ export default {
 .ze-row--danger  td:first-child { border-left: 3px solid var(--hrk-danger);  }
 
 /* Hinweis unter dem Pause-Feld + Stempeluhr-Icon in der Tageszelle */
+.ze-weitere { display: block; margin-top: var(--hrk-space-1);
+  color: var(--hrk-warning); font-size: var(--hrk-fs-small); font-weight: var(--hrk-fw-medium); }
 .ze-pause-hint { display: block; margin-top: var(--hrk-space-1);
   color: var(--hrk-warning); font-size: var(--hrk-fs-small); font-weight: var(--hrk-fw-medium);
   white-space: nowrap; }

@@ -289,3 +289,17 @@ test("N-1209-04: Speichern an einem Doppel-Tag ändert nur die erste Zeile, ohne
   assert.equal(calls[0].body.end_time, "16:00");
   assert.equal(calls[0].body.break_minutes, 30);
 });
+
+test("N-1209-03: Rückfall ohne crypto.randomUUID gibt ebenfalls eine gültige UUID", () => {
+  const vm = makeVm({});
+  const alt = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  try {
+    Object.defineProperty(globalThis, "crypto", { value: { getRandomValues: (b) => { for (let i = 0; i < b.length; i++) b[i] = (i * 37 + 11) & 255; return b; } }, configurable: true, writable: true });
+    assert.match(vm.neueUuid(), UUID_RE);
+    Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true, writable: true });
+    assert.match(vm.neueUuid(), UUID_RE);
+  } finally {
+    if (alt) Object.defineProperty(globalThis, "crypto", alt); else delete globalThis.crypto;
+  }
+  assert.match(vm.neueUuid(), UUID_RE);
+});
