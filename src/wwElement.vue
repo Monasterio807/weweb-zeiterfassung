@@ -365,9 +365,9 @@ export default {
       // Prüfung P154 F2: im Modus «Nur lesen» kein Satz über Bearbeiten.
       // F3: ehrlicher nächster Schritt, ohne Löschweg zu versprechen (den gibt es nicht, Entscheid E1).
       if (this.readonly) {
-        return `${wo} gibt es mehr als einen Eintrag. Das Wochentotal zählt alle Einträge mit. Ist ein Eintrag doppelt, melde dich bei uns.`;
+        return `${wo} gibt es mehr als einen Eintrag. Das Wochentotal zählt alle Einträge mit. Ist ein Eintrag doppelt, melde es dem imploya-Support.`;
       }
-      return `${wo} gibt es mehr als einen Eintrag. Bearbeiten kannst du hier nur den ersten. Das Wochentotal zählt alle Einträge mit. Ist ein Eintrag doppelt, ändere nicht einfach den ersten, sondern melde dich bei uns.`;
+      return `${wo} gibt es mehr als einen Eintrag. Bearbeiten kannst du hier nur den ersten. Das Wochentotal zählt alle Einträge mit. Ist ein Eintrag doppelt, ändere ihn nicht selbst, sondern melde es dem imploya-Support.`;
     },
   },
 

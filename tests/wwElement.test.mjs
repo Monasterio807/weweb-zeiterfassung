@@ -315,12 +315,12 @@ test("P154 F2: im Modus «Nur lesen» kein Satz über Bearbeiten", async () => {
   await vm.loadWeek();
   assert.doesNotMatch(vm.weitereWochenHinweis, /[Bb]earbeiten|ändere/);
   assert.match(vm.weitereWochenHinweis, /Das Wochentotal zählt alle Einträge mit\./);
-  assert.match(vm.weitereWochenHinweis, /melde dich bei uns/);
+  assert.match(vm.weitereWochenHinweis, /melde es dem imploya-Support/);
 });
 test("P154 F3: Hinweis sagt, was bei einem doppelten Eintrag zu tun ist, ohne Löschen zu versprechen", async () => {
   const { vm } = wocheMit(doppelTag);
   await vm.loadWeek();
   assert.match(vm.weitereWochenHinweis, /Bearbeiten kannst du hier nur den ersten\./);
-  assert.match(vm.weitereWochenHinweis, /Ist ein Eintrag doppelt, .*melde dich bei uns\./);
+  assert.match(vm.weitereWochenHinweis, /Ist ein Eintrag doppelt, .*melde es dem imploya-Support\./);
   assert.doesNotMatch(vm.weitereWochenHinweis, /lösch/i);
 });
