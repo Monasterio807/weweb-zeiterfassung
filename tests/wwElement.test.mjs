@@ -303,3 +303,24 @@ test("N-1209-03: Rückfall ohne crypto.randomUUID gibt ebenfalls eine gültige U
   }
   assert.match(vm.neueUuid(), UUID_RE);
 });
+
+// Prüfung P154, F2/F3: Wochenhinweis je Modus, mit ehrlichem nächstem Schritt (ohne Löschweg).
+const doppelTag = (w) => [
+  { id: "a", work_date: w[1].date, start_time: "08:00:00", end_time: "16:00:00", break_minutes: 30, worked_minutes: 450, note: "", source: "manual" },
+  { id: "b", work_date: w[1].date, start_time: "08:00:00", end_time: "16:00:00", break_minutes: 30, worked_minutes: 450, note: "", source: "clock" },
+];
+test("P154 F2: im Modus «Nur lesen» kein Satz über Bearbeiten", async () => {
+  const { vm } = wocheMit(doppelTag);
+  vm.content = { apiKey: "k", authToken: "t", readonly: true };
+  await vm.loadWeek();
+  assert.doesNotMatch(vm.weitereWochenHinweis, /[Bb]earbeiten|ändere/);
+  assert.match(vm.weitereWochenHinweis, /Das Wochentotal zählt alle Einträge mit\./);
+  assert.match(vm.weitereWochenHinweis, /melde dich bei uns/);
+});
+test("P154 F3: Hinweis sagt, was bei einem doppelten Eintrag zu tun ist, ohne Löschen zu versprechen", async () => {
+  const { vm } = wocheMit(doppelTag);
+  await vm.loadWeek();
+  assert.match(vm.weitereWochenHinweis, /Bearbeiten kannst du hier nur den ersten\./);
+  assert.match(vm.weitereWochenHinweis, /Ist ein Eintrag doppelt, .*melde dich bei uns\./);
+  assert.doesNotMatch(vm.weitereWochenHinweis, /lösch/i);
+});
